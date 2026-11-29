@@ -1,10 +1,15 @@
 package campusplan.cli;
 
 import campusplan.application.CampusPlanService;
+import campusplan.application.scheduling.Suggestion;
+import campusplan.application.scheduling.SuggestionResult;
+import campusplan.domain.AttendanceResponse;
 import campusplan.domain.Availability;
 import campusplan.domain.DraftEvent;
+import campusplan.domain.EventStatus;
 import campusplan.domain.Feature;
 import campusplan.domain.Student;
+import campusplan.persistence.CsvFiles;
 import campusplan.persistence.Storage;
 
 import java.io.BufferedReader;
@@ -12,9 +17,11 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.Reader;
+import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.format.DateTimeParseException;
+import java.util.Collections;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
@@ -53,6 +60,9 @@ public final class ConsoleApp {
                     case "4" -> drafts();
                     case "5" -> loadSampleData();
                     case "6" -> save();
+                    case "7" -> scheduling(); // open the scheduling menu
+                    case "8" -> undo(); // go back one change
+                    case "9" -> redo(); // put the last undone change back
                     // exit can return true when the user cancels the exit prompt
                     case "0" -> running = exit();
                     default -> out.println("Choose a listed option.");
@@ -87,9 +97,10 @@ public final class ConsoleApp {
     }
 
     private void printMainMenu() {
-        heading("CampusPlan | P1");
+        heading("CampusPlan | P2");
         var state = service.state();
-        boxRow(String.format("%d students  /  %d rooms  /  %d drafts", state.students().size(),
+        // count all events here, including cancelled ones
+        boxRow(String.format("%d students  /  %d rooms  /  %d events", state.students().size(),
                 state.rooms().size(), state.events().size()));
         boxRow("Status: " + (dirty ? "Unsaved changes" : "No pending changes"));
         if (state.isEmpty()) {
@@ -100,6 +111,10 @@ public final class ConsoleApp {
         option("2", "Rooms", "Browse and filter");
         option("3", "Availability", "View and update times");
         option("4", "Draft events", "Create and edit plans");
+        menuSection("SCHEDULING");
+        option("7", "Scheduling", "Suggestions, responses, export");
+        option("8", "Undo", service.canUndo() ? "Reverse the last change" : "Nothing to undo");
+        option("9", "Redo", service.canRedo() ? "Reapply the undone change" : "Nothing to redo");
         menuSection("DATA");
         option("5", "Load sample data");
         option("6", "Save changes");
@@ -354,37 +369,209 @@ public final class ConsoleApp {
     }
 
     private void printEvents() {
-        var events = service.state().events();
-        section("DRAFT RECORDS");
+        printEventList(service.state().events(), "EVENT RECORDS", "No events.");
+    }
+
+    // the filtered list uses this screen too
+    private void printEventList(List<DraftEvent> events, String title, String emptyMessage) {
+        section(title);
         if (events.isEmpty()) {
-            out.println("No draft events.");
+            out.println(emptyMessage);
         }
-        // p1 events are drafts, so this list does not try to schedule or confirm them
         for (int i = 0; i < events.size(); i++) {
             var event = events.get(i);
-            out.printf("    %d. %s | DRAFT%n", i + 1, event.title());
-            out.printf("       %s to %s | %d minutes%n", event.startDate(), event.endDate(), event.durationMinutes());
+            out.printf("    %d. %s | %s%n", i + 1, event.title(), event.status());
+            if (event.isScheduled()) {
+                out.printf("       %s %s-%s | %s%n", event.scheduledDate(), event.startTime(), event.endTime(),
+                        roomName(event.roomId()));
+            } else {
+                out.printf("       %s to %s | %d minutes%n", event.startDate(), event.endDate(), event.durationMinutes());
+            }
             out.println("       ID: " + event.id());
             out.println();
         }
     }
 
+    private String roomName(String roomId) {
+        for (var room : service.state().rooms()) {
+            if (room.id().equals(roomId)) {
+                return room.name();
+            }
+        }
+        return roomId; // still show the id if the room is missing
+    }
+
     private void printEvent(DraftEvent event) {
-        section("DRAFT DETAILS");
+        section(event.status() == EventStatus.DRAFT ? "DRAFT DETAILS" : "EVENT DETAILS");
         // show the id here too so an edited draft can be recognised later
         out.println("  Title: " + event.title());
         out.println("  ID: " + event.id());
-        out.println("  Status: DRAFT");
+        out.println("  Status: " + event.status());
+        if (event.isScheduled()) {
+            out.printf("  Scheduled: %s %s-%s in %s%n", event.scheduledDate(), event.startTime(), event.endTime(),
+                    roomName(event.roomId()));
+        }
         out.println();
         // show the planning window and constraints before the invitee responses
         out.printf("  Window: %s to %s | Duration: %d minutes%n", event.startDate(), event.endDate(), event.durationMinutes());
         out.printf("  Minimum attendance: %d of %d%n", event.minimumAttendance(), event.inviteeIds().size());
         out.println("  Required features: " + featureNames(event.requiredFeatures()));
         section("INVITEES");
-        // responses stay pending in p1; saving a draft does not confirm attendance
+        // a reply says what someone chose, availability says if they can make it
         for (String id : event.inviteeIds()) {
-            out.println("    " + service.student(id).name() + " | PENDING");
+            out.println("    " + service.student(id).name() + " | " + event.responses().get(id));
         }
+        var replies = event.responses().values();
+        int accepted = Collections.frequency(replies, AttendanceResponse.ACCEPTED);
+        int declined = Collections.frequency(replies, AttendanceResponse.DECLINED);
+        int pending = Collections.frequency(replies, AttendanceResponse.PENDING);
+        out.printf("%n  Responses: %d accepted, %d declined, %d pending%n", accepted, declined, pending);
+        if (event.isScheduled()) { // availability needs an actual time to check
+            var eligible = service.eligibleStudents(event.id());
+            var eligibleNames = eligible.stream().map(Student::name).toList();
+            String guestList = eligibleNames.isEmpty() ? "none" : String.join(", ", eligibleNames);
+            out.printf("  Eligible to attend: %d of %d (%s)%n", eligible.size(),
+                    event.inviteeIds().size(), guestList);
+        }
+    }
+
+    private void scheduling() throws IOException {
+        heading("Scheduling");
+        option("1", "Suggest times and rooms", "For a draft");
+        option("2", "Record a response", "Accept, decline, pending");
+        option("3", "Cancel an event");
+        option("4", "List events", "Filter by status and date");
+        option("5", "Export a roster", "CSV file");
+        option("6", "View event details");
+        border();
+        option("0", "Back");
+        border();
+        out.println();
+        switch (read("Choice")) {
+            case "1" -> suggest();
+            case "2" -> respond();
+            case "3" -> cancel();
+            case "4" -> listEvents();
+            case "5" -> exportRoster();
+            case "6" -> printEvent(selectEvent());
+            case "0" -> { } // zero returns to the main menu
+            default -> out.println("Choose a listed option.");
+        }
+    }
+
+    private void suggest() throws IOException {
+        DraftEvent event = selectEvent();
+        SuggestionResult result = service.suggestions(event.id());
+        section("SUGGESTIONS / " + event.title());
+        if (result.isEmpty()) {
+            out.println("  " + result.noResultReport());
+            return;
+        }
+        List<Suggestion> suggestions = result.suggestions(); // keep the order the planner gave us
+        for (int i = 0; i < suggestions.size(); i++) {
+            Suggestion suggestion = suggestions.get(i);
+            var candidate = suggestion.candidate();
+            out.printf("  %d. %s | %s %s-%s | %d seats%n", i + 1, candidate.room().name(), candidate.date(),
+                    candidate.start(), candidate.end(), candidate.room().capacity());
+            out.println("     " + suggestion.explanation());
+            out.println("     Can attend: " + names(suggestion.eligible().stream().map(Student::name).toList()));
+            for (var ineligible : suggestion.ineligible()) {
+                // give the reason beside each name
+                out.println("     Cannot attend: " + ineligible.student().name() + " (" + ineligible.reason() + ")");
+            }
+            out.println();
+        }
+        String choice = read("Suggestion number to book (blank to skip)");
+        if (choice.isEmpty()) { // blank means they were just looking
+            return;
+        }
+        Suggestion chosen = at(suggestions, parseInteger(choice, "Suggestion number"), "suggestion");
+        var candidate = chosen.candidate();
+        // send the room and date back for a final check
+        DraftEvent scheduled = service.confirmSuggestion(event.id(), candidate.room().id(), candidate.date(),
+                candidate.start());
+        changed("Scheduled " + scheduled.title() + " in " + candidate.room().name() + " on "
+                + scheduled.scheduledDate() + " " + scheduled.startTime() + "-" + scheduled.endTime()
+                + ". Responses stay PENDING until recorded.");
+    }
+
+    private void respond() throws IOException {
+        DraftEvent event = selectEvent();
+        if (!event.isScheduled()) {
+            throw new IllegalArgumentException("Responses can only be recorded for a scheduled event.");
+        }
+        for (int i = 0; i < event.inviteeIds().size(); i++) {
+            String id = event.inviteeIds().get(i);
+            out.printf("    %d. %s | %s%n", i + 1, service.student(id).name(), event.responses().get(id));
+        }
+        // turn the menu number back into a student id
+        String studentId = at(event.inviteeIds(), integer("Invitee number"), "invitee");
+        String value = read("Response (ACCEPTED, DECLINED, PENDING)").toUpperCase(Locale.ROOT);
+        AttendanceResponse response;
+        try {
+            response = AttendanceResponse.valueOf(value);
+        } catch (IllegalArgumentException error) {
+            throw new IllegalArgumentException("Response must be ACCEPTED, DECLINED or PENDING.");
+        }
+        service.recordResponse(event.id(), studentId, response);
+        changed("Recorded " + response + " for " + service.student(studentId).name() + ".");
+    }
+
+    private void cancel() throws IOException {
+        DraftEvent event = selectEvent();
+        // include the title so they can double check
+        String answer = read("Cancel \"" + event.title() + "\" and free its room? (yes/no)").toLowerCase(Locale.ROOT);
+        if (!answer.equals("yes") && !answer.equals("y")) {
+            out.println("\n  Cancellation declined. Nothing was changed.");
+            return;
+        }
+        service.cancelEvent(event.id(), true);
+        changed("Cancelled " + event.title() + ". Its room is free and its responses are kept.");
+    }
+
+    private void listEvents() throws IOException {
+        String statusText = read("Status (DRAFT, SCHEDULED, CANCELLED; blank for all)").toUpperCase(Locale.ROOT);
+        EventStatus status = null; // a blank filter stays null so the service includes every match
+        if (!statusText.isEmpty()) {
+            try {
+                status = EventStatus.valueOf(statusText);
+            } catch (IllegalArgumentException error) {
+                throw new IllegalArgumentException("Status must be DRAFT, SCHEDULED or CANCELLED.");
+            }
+        }
+        String dateText = read("Date (YYYY-MM-DD; blank for all)");
+        LocalDate date = null;
+        if (!dateText.isEmpty()) {
+            try {
+                date = LocalDate.parse(dateText);
+            } catch (DateTimeParseException error) {
+                throw new IllegalArgumentException("Use a valid date in YYYY-MM-DD format.");
+            }
+        }
+        printEventList(service.listEvents(status, date), "EVENTS", "No events match.");
+    }
+
+    private void exportRoster() throws IOException {
+        DraftEvent event = selectEvent();
+        String csv = service.rosterCsv(event.id());
+        String defaultPath = "exports/" + event.id() + ".csv"; // give each event its own default file
+        String name = read("File path (blank for " + defaultPath + ")");
+        Path path = Path.of(name.isEmpty() ? defaultPath : name);
+        Path written = CsvFiles.write(path, csv);
+        // exporting just reads the event, so there's nothing extra to save
+        out.println("\n  Roster exported to " + written);
+    }
+
+    private void undo() {
+        changed("Undid: " + service.undo()); // only mark it changed if undo worked
+    }
+
+    private void redo() {
+        changed("Redid: " + service.redo());
+    }
+
+    private String names(List<String> names) {
+        return names.isEmpty() ? "nobody" : String.join(", ", names);
     }
 
     private Set<Feature> features() throws IOException {
@@ -480,7 +667,7 @@ public final class ConsoleApp {
     }
 
     private void boxRow(String text) {
-        // Wrap long record headings instead of letting them break the right border.
+        // wrap long record headings instead of letting them break the right border.
         while (text.length() > BOX_WIDTH) {
             int split = text.lastIndexOf(' ', BOX_WIDTH);
             if (split <= 0) {
