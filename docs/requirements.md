@@ -1,6 +1,6 @@
 # CampusPlan requirements
 
-We built CampusPlan for one organizer to manage fictional students and plan events on one computer. P1 includes student records, room filtering, availability, draft events and JSON storage. Real invitations, university bookings and accounts are outside our scope.
+We built CampusPlan for one organizer to manage fictional students and plan events on one computer. P1 includes student records, room filtering, availability, draft events and JSON storage. P2 adds scheduling suggestions, room reservations, attendance responses, roster export and undo/redo. Real invitations, university bookings and accounts are outside our scope.
 
 We based these requirements on sections 2-7 of the project brief and the [client's answers](#client-questions-and-decisions).
 
@@ -29,7 +29,7 @@ We based these requirements on sections 2-7 of the project brief and the [client
 | Availability | One student and date, start before end, within 08:00-22:00, on exact 30-minute boundaries. Merge overlapping/adjacent intervals for the same student/date. Missing availability means unavailable. |
 | Time | Use local dates/times without conversion. Intervals are half-open, so an end at 14:00 does not overlap a start at 14:00. Full-event coverage is needed for availability. |
 | Drafts | Immutable ID; title 1-100 characters; 2-20 distinct existing invitees; inclusive 1-7 day window; duration 30-180 minutes in steps of 30; required room features; minimum attendance 2 through invitee count. |
-| Responses | Each new invitee starts PENDING. Availability is not acceptance. P1 does not record ACCEPTED or DECLINED. |
+| Responses | Each new invitee starts PENDING. Availability is not acceptance. From P2 the organizer records PENDING, ACCEPTED or DECLINED for a scheduled event. |
 | Storage | All domain collections as UTF-8 JSON through a storage interface. Missing file starts empty; corrupt data is reported and kept. A failed save must preserve the previous valid file. |
 | Samples | At least 12 students, 6 varied rooms, 7 days of varied availability and 3 events, plus valid-result and no-result scenarios. |
 
@@ -114,6 +114,13 @@ We reject past dates when entering or editing availability and drafts. Previousl
 | AC-06 | Save a UTF-8 name, availability and a draft, then restart. | Reload all collections and preserve IDs and relationships. |
 | AC-07 | The save file is missing, corrupt, or cannot be atomically replaced. | Start empty only for missing data; report other failures without destroying the old file. |
 | AC-08 | Enter yesterday, today and tomorrow for new availability/drafts. | Reject yesterday, allow today/tomorrow, and still load older valid files. |
+| AC-09 | Six invitees, five available for the whole interval, minimum four, and a room with enough seats and features. | The candidate lists the five eligible names and the reason the sixth cannot attend. With five eligible and minimum six, or a room that holds five when six are invited, the candidate is excluded. |
+| AC-10 | Candidates have equal eligible counts, or no candidate qualifies. | Rank by eligible count, date/time, unused seats, then room ID; repeated searches give the same order; show at most five. With none, report separate room and attendance rejection counts that add up to the candidates checked. |
+| AC-11 | Two events are booked in one room at 13:00-14:00 and 14:00-15:00, then another overlaps. A suggestion is confirmed after the room was taken. | Adjacent bookings are allowed. A real overlap or stale suggestion is rejected with a reason and nothing changes. |
+| AC-12 | Cancel a scheduled event, answering no and then yes. | No changes after no. After yes the room is free, the record and responses are kept, and the event cannot be scheduled again. |
+| AC-13 | A student accepts an event, then tries to accept an overlapping one, or edits availability to remove the accepted time. | The overlapping acceptance and the availability edit are rejected with the affected event named. DECLINED or PENDING releases the time. |
+| AC-14 | List events by status and date; export a roster whose name contains a comma and a quote. | Listing follows date, time, title. The CSV header is `student_id,name,email,response` and the field is correctly quoted. |
+| AC-15 | Make 20 or more changes, schedule an event, undo it, redo it, then make a new change. Also try a failed change and an export. | All 20 reverse; undoing a booking restores the draft and frees the room; redo reapplies it; a new change clears redo; failures and exports are not undo steps; saving after undo keeps the restored state. |
 
 ## Quality requirements
 

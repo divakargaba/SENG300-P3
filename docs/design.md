@@ -2,7 +2,7 @@
 
 We split CampusPlan into the CLI, application service, domain classes and storage. The CLI collects input and shows results. The service and domain classes check the rules.
 
-The diagrams show our P1 code and the classes we plan to add in P2/P3. Future classes are labelled planned.
+The diagrams show our P2 code. The classes we still plan to add in P3 are labelled planned.
 
 ## Architecture
 
@@ -10,35 +10,105 @@ The diagrams show our P1 code and the classes we plan to add in P2/P3. Future cl
 flowchart TB
     Main[Main - startup and wiring] --> CLI[ConsoleApp - input and output]
     CLI --> Service[CampusPlanService - application operations]
-    Service --> Domain[Domain records and AppState validation]
+    CLI --> Csv[CsvFiles - writes the exported CSV file]
+    Service --> Engine[SuggestionEngine - generate, filter and rank]
+    Engine --> Rules[CandidateRule strategies - one rule each]
+    Service --> History[CommandHistory - undo and redo]
+    Service --> Domain[Domain records, Eligibility and AppState validation]
+    Engine --> Domain
     Service --> Storage[Storage interface]
     JSON[JsonStorage - UTF-8 JSON and atomic replacement] -. implements .-> Storage
     Memory[InMemoryStorage - test storage] -. implements .-> Storage
     Service --> Clock[Clock - local date and fixed test date]
-    Scheduling[SchedulingService - planned P2] -.-> Domain
-    Scheduling -.-> Policy[RoomPolicy - planned P2/P3]
-    History[HistoryManager - planned P2] -.-> Domain
 ```
 
 `Main` selects the save/seed paths and creates the service and CLI. The service owns the current `AppState`. Domain constructors check fields and relationships. The service receives `Storage`, so tests can replace JSON files with in-memory storage without changing business operations.
 
+P2 adds scheduling (`SuggestionEngine` and its rules) and history (`CommandHistory`) inside the application layer. Calls still only go downward: the CLI calls the service, and the service calls the engine, history, domain and storage. The CLI does not check any rule. It only turns the service's results and errors into text. `JsonStorage` did not change for P2; the new event fields are saved and loaded through the same domain constructors. The one new persistence class, `CsvFiles`, writes text the service has already formatted.
+
 ## Whole-system class diagram
 
-In P1, `AppState` contains students, rooms, availability and drafts. We plan to extend `DraftEvent` into an `Event` model for scheduling in P2, then add closures and rescheduling history in P3. Full operation signatures are in our [interface contracts](#interface-contracts).
+`AppState` contains students, rooms, availability and events. `DraftEvent` keeps its P1 name and now covers the whole life of an event: it is a DRAFT, then SCHEDULED in a room, or CANCELLED. P3 will add closures and rescheduling history (labelled planned). Full operation signatures are in our [interface contracts](#interface-contracts).
 
 ```mermaid
 classDiagram
     class ConsoleApp {
         +run()
-        -printMainMenu()
+        -scheduling()
+        -suggest()
+        -respond()
+        -undo()
+        -redo()
     }
     class CampusPlanService {
         -state
         -clock
-        +createStudent() Student
-        +setAvailability() List
         +createDraft() DraftEvent
+        +suggestions(eventId) SuggestionResult
+        +confirmSuggestion() DraftEvent
+        +cancelEvent() DraftEvent
+        +recordResponse() DraftEvent
+        +listEvents() List
+        +rosterCsv(eventId) String
+        +undo() String
+        +redo() String
         +save()
+    }
+    class SuggestionEngine {
+        +suggest(state, event) SuggestionResult
+        +rejection(state, event, candidate) Optional
+    }
+    class CandidateRule {
+        <<interface>>
+        +name() String
+        +kind() Kind
+        +check(candidate, context) Optional
+    }
+    class RoomCapacityRule
+    class RoomFeaturesRule
+    class RoomFreeRule
+    class MinimumAttendanceRule
+    class PlanningContext {
+        +attendance(date, start, end) Attendance
+    }
+    class Candidate {
+        room
+        date
+        start
+        end
+    }
+    class Suggestion {
+        candidate
+        eligible
+        ineligible
+        unusedSeats
+    }
+    class SuggestionResult {
+        suggestions
+        roomRejections
+        attendanceRejections
+    }
+    class Command {
+        <<interface>>
+        +description() String
+        +execute(current) AppState
+        +undo() AppState
+        +redo() AppState
+    }
+    class StateChangeCommand
+    class CommandHistory {
+        +execute(command, current) AppState
+        +undo() AppState
+        +redo() AppState
+    }
+    class Eligibility {
+        +ineligibleReason() Optional
+    }
+    class RosterCsv {
+        +format(event, students) String
+    }
+    class CsvFiles {
+        +write(path, content) Path
     }
     class Storage {
         <<interface>>
@@ -90,34 +160,14 @@ classDiagram
         +minimumAttendance
         +status
         +responses
-    }
-    class Event {
-        <<planned P2>>
-        planning fields
-        responses
-        optional plan
-    }
-    class ScheduledPlan {
-        <<planned P2>>
-        roomId
-        date
-        start
-        end
-    }
-    class SchedulingService {
-        <<planned P2>>
-        +suggest(eventId) SuggestionResult
-        +confirmSuggestion(eventId, proposal) Event
-    }
-    class RoomPolicy {
-        <<interface planned P2>>
-        +evaluate() RoomDecision
-    }
-    class HistoryManager {
-        <<planned P2>>
-        +execute() AppState
-        +undo() AppState
-        +redo() AppState
+        +roomId
+        +scheduledDate
+        +startTime
+        +endTime
+        +scheduledAt() DraftEvent
+        +cancelled() DraftEvent
+        +withResponse() DraftEvent
+        +overlaps() boolean
     }
     class RoomClosure {
         <<planned P3>>
@@ -133,8 +183,25 @@ classDiagram
         replacement plan
     }
     ConsoleApp --> CampusPlanService
+    ConsoleApp ..> CsvFiles
     CampusPlanService --> AppState
     CampusPlanService --> Storage
+    CampusPlanService --> SuggestionEngine
+    CampusPlanService --> CommandHistory
+    CampusPlanService ..> RosterCsv
+    CampusPlanService ..> Eligibility
+    SuggestionEngine o-- CandidateRule
+    CandidateRule <|.. RoomCapacityRule
+    CandidateRule <|.. RoomFeaturesRule
+    CandidateRule <|.. RoomFreeRule
+    CandidateRule <|.. MinimumAttendanceRule
+    SuggestionEngine ..> PlanningContext
+    SuggestionEngine ..> SuggestionResult
+    SuggestionResult *-- Suggestion
+    Suggestion --> Candidate
+    PlanningContext ..> Eligibility
+    CommandHistory o-- Command
+    Command <|.. StateChangeCommand
     Storage <|.. JsonStorage
     Storage <|.. InMemoryStorage
     AppState "1" *-- "0..*" Student
@@ -143,18 +210,13 @@ classDiagram
     AppState "1" *-- "0..*" DraftEvent
     Availability --> Student : studentId
     DraftEvent --> Student : inviteeIds
-    DraftEvent ..> Event : generalized in P2
-    Event ..> ScheduledPlan
-    ScheduledPlan ..> Room : roomId
-    SchedulingService ..> Event
-    SchedulingService ..> RoomPolicy
-    HistoryManager ..> AppState
+    DraftEvent ..> Room : roomId when SCHEDULED
     RoomClosure ..> Room : roomId
     AppState ..> RoomClosure : planned P3 collection
-    Event ..> RescheduleEntry : planned P3 history
+    DraftEvent ..> RescheduleEntry : planned P3 history
 ```
 
-Rooms also use the `Feature` enum: WHITEBOARD, PROJECTOR and ACCESSIBLE. Enum values for scheduling/responses exist now, but the P1 `DraftEvent` constructor permits only DRAFT/PENDING.
+Rooms also use the `Feature` enum: WHITEBOARD, PROJECTOR and ACCESSIBLE. `EventStatus` is DRAFT, SCHEDULED or CANCELLED and `AttendanceResponse` is PENDING, ACCEPTED or DECLINED.
 
 ## State and validation
 
@@ -164,6 +226,10 @@ We use String IDs for both generated UUIDs and sample IDs such as `S1`. Edits ke
 
 The current/future-date policy is in the service, using an injected `Clock`. Putting it in record constructors would make a valid saved record stop loading as it ages. Tests use fixed clocks; production uses the computer's local date.
 
+`AppState` also checks the schedule, so no state the app can hold or load is inconsistent. It rejects two scheduled events that overlap in the same room, a student who accepted two overlapping events, a student who accepted an event without availability for all of it, and a scheduled event in an unknown room. A saved file with such a conflict is reported as corrupt instead of loaded.
+
+Every change goes through `CampusPlanService.commit`. It builds the complete replacement state first, so validation runs before anything is recorded. Only then is the change added to the undo history and installed as the current state.
+
 ## Persistence and errors
 
 `JsonStorage` reads/writes UTF-8 JSON and validates loaded data through the domain constructors. It rejects duplicate JSON properties, trailing content, null integer fields and fractional numbers for integer fields. Missing files return empty state; corrupt files report an `IOException` and remain unchanged.
@@ -172,15 +238,15 @@ A save validates an existing file, writes a temporary file beside it, and uses a
 
 `IllegalArgumentException` represents invalid input/references. `IOException` represents load/save failure. Startup stops for corrupt storage; recoverable menu errors return to the main menu. Viewing and failed forms do not mark a successful mutation.
 
-## Planned patterns
+## Design patterns
 
-We plan to use **Command** for undo/redo and **Strategy** for room eligibility. Command will restore a complete operation. Strategy will let us add closure checks without changing the scheduling code. Both are planned for P2/P3.
+We use two patterns in our own code. **Command** makes each user change undoable and redoable as one operation. **Strategy** turns each scheduling rule into a small object, so the engine can explain and count rejections and P3 can add a closure rule without changing the engine.
 
-[ADR 003](#adr-003-plan-reversible-commands-and-room-policies) explains the classes, tradeoffs, alternatives and tests for both patterns.
+[ADR 003](#adr-003-command-for-undo-and-redo-and-strategy-rules-for-scheduling) explains the classes, tradeoffs, alternatives and tests for both patterns. The [pattern catalogue](pattern_catalogue.md) gives the source files and diagrams.
 
 ## Interface contracts
 
-The P1 signatures match `CampusPlanService` and `Storage`. The planned signatures define what the P2/P3 components will accept, return and reject, so we can work on them separately.
+The P1 and P2 signatures match `CampusPlanService` and `Storage`. The P3 signatures are still planned and define what those components will accept, return and reject, so we can work on them separately.
 
 ### Shared rules
 
@@ -210,6 +276,8 @@ The public class is [CampusPlanService](../src/main/java/campusplan/application/
 | `void loadSeed(AppState seed)` | Import a validated nonnull state only if all current domain collections are empty. Does not automatically save. |
 | `void save()` | Persist the current state through Storage; propagate file failure for the CLI to report/retry. |
 
+In P2, every successful mutation above is recorded as one undoable change. `setAvailability` also rejects an edit that would remove time a student has ACCEPTED, and `editDraft` rejects an event that is no longer a DRAFT. `loadSeed` clears the history and is not undoable.
+
 `Student.matches()` is a lower-level record helper which rejects blank search text. The CLI uses the service search contract above, which permits an empty query to list all.
 
 ### Existing storage interface
@@ -223,34 +291,36 @@ public interface Storage {
 
 `load()` returns a complete valid state. `JsonStorage` treats a missing path as empty and rejects corrupt/domain-invalid files. `save()` receives an immutable nonnull state and either completes or reports failure while preserving the previous valid file. `InMemoryStorage` stores that same kind of immutable snapshot without file I/O.
 
-### Planned P2 event model
+### P2 event model
 
-Generalize `DraftEvent` into `Event`, retaining all current planning fields, ID and response map. Add an optional `ScheduledPlan(roomId, date, start, end)`. DRAFT has no reservation; SCHEDULED has a valid plan; CANCELLED retains its record/responses but reserves nothing. Do not treat NEEDS_REPLAN as a new EventStatus in P3: it is derived from closures.
+We kept the class name `DraftEvent` instead of adding a separate `Event` class, so the P1 code and saved files still fit. It gained four optional fields: `roomId`, `scheduledDate`, `startTime` and `endTime`. They are present exactly when the status is SCHEDULED. A DRAFT or CANCELLED event has none, and cancelling clears them, which frees the room.
 
-### Planned scheduling operations
+The constructor checks the rest: the date is inside the event's window, times are within 08:00-22:00 on 30-minute boundaries, and the length equals the duration. A draft's responses must all be PENDING. Once scheduled, responses can change. A CANCELLED event keeps its record and responses. P3 will not add NEEDS_REPLAN as a status because it is derived from closures.
+
+### P2 scheduling operations
 
 | Signature | Result and validation contract |
 | --- | --- |
-| `SuggestionResult suggest(String eventId)` | Read-only enumeration/ranking for a draft. Return up to five immutable suggestions plus room-failure and attendance-failure counts. Count room failures first so categories do not overlap. |
-| `Event confirmSuggestion(String eventId, Suggestion proposal)` | Revalidate event version, dates, room, features, capacity and eligible attendance. Only then install the complete plan/reservation. A stale/invalid proposal changes nothing. |
-| `Event cancelEvent(String eventId)` | Called only after UI confirmation. Retain record/responses and free all commitments. Cancelling the prompt must not call this mutation. A cancelled event cannot be scheduled again. |
-| `Event setResponse(String eventId, String studentId, AttendanceResponse response)` | Require an invitee of a scheduled event. ACCEPTED requires full availability and no overlapping accepted attendance elsewhere. PENDING/DECLINED release that participant commitment. |
-| `List<Event> listEvents(LocalDate date, EventStatus status)` | Read-only filtering; no filter means all events. Show details separately from eligible counts. |
-| `void exportRoster(String eventId, Path destination)` | UTF-8 CSV with `student_id,name,email,response`; quote commas, quotes and line breaks. Propagate I/O failure; do not add to undo history. |
+| `SuggestionResult suggestions(String eventId)` | Read-only. The event must be a DRAFT. Returns up to five `Suggestion`s ranked by eligible count (high first), date/time, unused seats, then room ID, plus counts of candidates rejected for room constraints and for attendance. Room failures are counted first so the counts do not overlap. Each suggestion lists the room, interval, eligible names, and each ineligible name with a reason. |
+| `DraftEvent confirmSuggestion(String eventId, String roomId, LocalDate date, LocalTime start)` | Checks the date window and opening hours, then runs every rule again against the current state. A stale or invalid choice is rejected with the first failing reason and nothing changes. On success the event is SCHEDULED with the room reserved and all responses PENDING. |
+| `DraftEvent cancelEvent(String eventId, boolean confirmed)` | Only a SCHEDULED event. `confirmed` must be true, so a declined prompt changes nothing. The event becomes CANCELLED, frees its room and commitments, and keeps its record and responses. A cancelled event cannot be scheduled again. |
+| `DraftEvent recordResponse(String eventId, String studentId, AttendanceResponse response)` | Only an invitee of a SCHEDULED event. ACCEPTED needs availability for the whole time and no overlapping ACCEPTED event elsewhere. PENDING and DECLINED release the commitment. Repeating the current response returns without a history entry. |
+| `List<Student> eligibleStudents(String eventId)` | Invitees who could attend a SCHEDULED event now. This is separate from their responses. |
+| `List<DraftEvent> listEvents(EventStatus status, LocalDate date)` | Read-only. `null` means no filter. Ordered by date, then start time, then title. |
+| `String rosterCsv(String eventId)` | Roster text with the header `student_id,name,email,response`. Fields with commas, quotes or line breaks are quoted. It changes nothing and does not enter history. |
+| `CsvFiles.write(Path path, String content)` | Writes the exported text as UTF-8 and returns the absolute path. I/O failure propagates as `IOException`. |
 
-Each `Suggestion` contains event/room IDs, date/start/end, eligible IDs, ineligible IDs with reasons, and a session state revision. Confirmation recomputes the rules rather than trusting displayed counts. Proposals are not reservations and are not persisted. Mutations advance the revision; previews/exports do not.
+Choosing a suggestion does not reserve it. Instead of a version counter, `confirmSuggestion` recomputes the rules, so it never trusts displayed counts. Suggestions are not saved. Eligibility (availability covers the whole interval and no overlapping ACCEPTED attendance at another SCHEDULED event) lives in `Eligibility` and is shared by suggestions and response entry. Ranking and half-open conflict rules are in [requirements](requirements.md#later-release-acceptance).
 
-Availability edits in P2 must also identify and reject changes that invalidate existing ACCEPTED attendance. The organizer changes the response or cancels the event first. Ranking and half-open conflict rules are defined in [requirements](requirements.md#later-release-acceptance).
-
-### Planned reversible operations
+### P2 reversible operations
 
 | Signature | Contract |
 | --- | --- |
-| `AppState execute(AppState before, ReversibleOperation operation)` | Validate/execute a complete mutation, then keep immutable before/after snapshots as one history entry. A failure changes neither state nor history. |
-| `AppState undo()` | Restore the complete previous snapshot and move that entry to redo; report when history is empty. |
-| `AppState redo()` | Restore the corresponding after snapshot and move the entry back to undo. |
+| `boolean canUndo()` and `boolean canRedo()` | Whether the history has an entry to reverse or reapply. |
+| `String undo()` | Restores the complete previous state, including related reservations and responses, moves the entry to redo and returns its description. An empty history is rejected. |
+| `String redo()` | Reapplies the entry's original result and returns its description. An empty redo list is rejected. |
 
-`HistoryManager` owns history entries; the application service installs the returned state. Keep at least 20 successful operations. A new successful mutation after undo clears redo. Saving after undo writes the restored state. Viewing, exports, failed forms, cancelled confirmations and seed loading do not enter history. History is session-only.
+`CommandHistory` keeps the latest 50 successful changes (the brief requires at least 20). A new successful change after an undo clears redo. A change that is rejected, a view, an export, a declined confirmation and a repeated response are not recorded. `loadSeed` clears the history. Saving after an undo writes the restored state. History is for the current session only and starts empty after a restart.
 
 ### Planned P3 operations
 
@@ -338,81 +408,90 @@ Disabling general scalar coercion did not stop Jackson from converting `180.9` t
 
 `JsonStorageTest` checks UTF-8 round trips, IDs, invalid data, corrupt-file protection and simulated failed atomic replacement. `ConsoleAppTest` checks that a failed save leaves changes in memory. Independent packaged-JAR checks also forced a real Windows file-replacement failure and verified the previous file remained intact.
 
-### ADR 003 Plan reversible commands and room policies
+### ADR 003 Command for undo and redo and Strategy rules for scheduling
 
 #### Status
 
-Planned for P2/P3. The classes and tests below are our proposed design.
+Accepted and implemented in P2. In P3 we will review it against the closure and rescheduling changes.
 
 #### Context
 
-P2 must undo and redo complete operations, including related reservations. P3 adds closures and rescheduling without changing the requirement to preserve coherent state. Room qualification also gains a distinct new rule: a room may otherwise fit but be closed for that interval.
+P2 must undo and redo complete operations, including the related reservation and responses. It must also decide which rooms and times are valid, and explain each rejection with counts that do not overlap. P3 will add closures and rescheduling without relaxing either requirement.
 
-#### Command for reversible operations
+#### Command for undo and redo
 
-**Problem:** undo must restore the plan, room reservation and responses together.
+**Problem:** undo must restore the event, its room reservation and its responses together, and a new change must clear redo.
 
-**Planned participants:** `ReversibleOperation`, mutation commands, `HistoryEntry(before, after)`, and `HistoryManager` in `application.history`; `CampusPlanService` installs the returned immutable state.
+**Participants and files:** `Command` (interface), `StateChangeCommand` (a command holding the validated state before and after one change) and `CommandHistory` (the undo and redo stacks), all in `application/history`. `CampusPlanService.commit` creates a command for every successful change and installs the state the history returns.
 
 ```mermaid
 classDiagram
-    class CampusPlanService
-    class HistoryManager {
-        +execute(state, operation) AppState
+    class CampusPlanService {
+        -commit(description, next)
+    }
+    class CommandHistory {
+        +execute(command, current) AppState
         +undo() AppState
         +redo() AppState
     }
-    class ReversibleOperation {
+    class Command {
         <<interface>>
-        +apply(before) AppState
+        +description() String
+        +execute(current) AppState
+        +undo() AppState
+        +redo() AppState
     }
-    class HistoryEntry {
-        before
-        after
+    class StateChangeCommand {
+        -before
+        -after
     }
-    CampusPlanService --> HistoryManager
-    HistoryManager --> ReversibleOperation
-    HistoryManager *-- HistoryEntry
+    CampusPlanService --> CommandHistory
+    CommandHistory o-- Command
+    Command <|.. StateChangeCommand
 ```
 
-The operation validates/builds the after state before history changes. The manager records one complete before/after pair, restores snapshots for undo/redo, and clears redo after a new successful mutation. Keep at least 20 entries. Failures, exports and cancelled previews add nothing. Seed loading is outside history.
+The service builds and validates the complete next state before creating the command, so a rejected change never reaches the history. The command remembers the state before and after, so one undo restores every related part, and redo reuses the original result so generated IDs stay the same. The history keeps the latest 50 changes and clears redo on a new change. Exports, failed forms, declined confirmations and seed loading add nothing.
 
-**Benefit:** one undo restores the full state. **Cost:** keeping before/after copies uses memory, and all edits must go through the history manager. **Alternative:** restore fields separately in each menu, but that risks missing part of an operation.
+**Benefit:** one undo restores the full state, and each entry has a description for messages such as "Undid: Create draft Study group". **Cost:** every entry keeps two state references (cheap, because `AppState` is immutable), and all changes must go through `commit`. **Simpler alternative:** a plain stack of previous states would also work. We chose Command because each change has a name and a uniform execute, undo and redo interface that P3 rescheduling can extend. Because our commands only wrap snapshots, the pattern is thin here.
 
-**Planned tests:** undo after scheduling restores room/participant commitments; redo restores them again; a new mutation clears redo; failed validation/export does not enter history; 20 operations remain reversible; rescheduling undo restores plan, responses and history together.
+**Tests:** `CommandHistoryTest` (run, undo, redo, clear, failure, capacity) and `UndoRedoTest` (undo after scheduling restores the room and responses together, redo keeps IDs, a new change clears redo, failures and exports are skipped, 20+ changes reverse, saving after undo persists the restored state).
 
-#### Strategy for room eligibility
+#### Strategy for scheduling rules
 
-**Problem:** P3 adds closures to the existing room capacity, feature and reservation checks. We want to test those rules separately from ranking.
+**Problem:** a candidate room and time must pass several independent checks in a fixed order, and each rejection needs a reason that can be counted. P3 adds a closure check.
 
-**Planned participants:** `RoomPolicy` interface, `BaselineRoomPolicy`, `ClosureAwareRoomPolicy`, `RoomDecision` and `SchedulingService` in `application.scheduling`. P1 room filtering remains a direct service predicate and is not claimed as this pattern.
+**Participants and files:** `CandidateRule` (the strategy interface) with `RoomCapacityRule`, `RoomFeaturesRule`, `RoomFreeRule` and `MinimumAttendanceRule`, used by `SuggestionEngine`, all in `application/scheduling`. `PlanningContext` gives the rules the event, state and eligibility. P1 room filtering stays a direct service predicate and is not claimed as this pattern.
 
 ```mermaid
 classDiagram
-    class SchedulingService
-    class RoomPolicy {
+    class SuggestionEngine {
+        -rules
+        +suggest(state, event) SuggestionResult
+        +rejection(state, event, candidate) Optional
+    }
+    class CandidateRule {
         <<interface>>
-        +evaluate(room, candidate, event, state) RoomDecision
+        +name() String
+        +kind() Kind
+        +check(candidate, context) Optional
     }
-    class BaselineRoomPolicy
-    class ClosureAwareRoomPolicy
-    class RoomDecision {
-        allowed
-        reasons
-    }
-    SchedulingService --> RoomPolicy
-    RoomPolicy <|.. BaselineRoomPolicy
-    RoomPolicy <|.. ClosureAwareRoomPolicy
-    ClosureAwareRoomPolicy --> BaselineRoomPolicy : reuse baseline checks
-    RoomPolicy --> RoomDecision
+    class RoomCapacityRule
+    class RoomFeaturesRule
+    class RoomFreeRule
+    class MinimumAttendanceRule
+    SuggestionEngine o-- CandidateRule
+    CandidateRule <|.. RoomCapacityRule
+    CandidateRule <|.. RoomFeaturesRule
+    CandidateRule <|.. RoomFreeRule
+    CandidateRule <|.. MinimumAttendanceRule
 ```
 
-The scheduler asks the selected policy for a room decision before evaluating attendance. P2 uses the baseline policy. P3 adds closure-aware evaluation while preserving the same scheduler contract and rejection reasons.
+The engine lists every 30-minute start in the date window and opening hours for every room. Each candidate runs through the ordered rules and stops at the first rejection. The room rules come first, so each rejected candidate is counted once, under the first rule it failed, and the room and attendance counts never overlap. Survivors are ranked by eligible count, date/time, unused seats and room ID. `confirmSuggestion` calls the same rules through `SuggestionEngine.rejection`, so the list and the confirmation cannot disagree.
 
-**Benefit:** we can add and test closure rules without changing ranking or undo. **Cost:** we add an interface and two implementations. **Alternative:** keep one room-checking method in the scheduler if the rules stay small enough.
+**Benefit:** each rule gives its own reason, can be tested alone, and P3 adds a `RoomClosedRule` to the list without changing the engine. **Cost:** a few small classes. **Simpler alternative:** one long method with an if-chain, which would mix the rules and make reasons and counts harder to keep apart. Ranking is a plain comparator because the order is fixed and not something we swap.
 
-**Planned tests:** capacity uses every invitee, all features must match, actual reservations overlap but adjacent ones do not; closure union blocks intersecting candidates; removing a closure restores baseline qualification; room failures are counted before attendance failures.
+**Tests:** `SuggestionEngineTest` covers the section 3 examples (five of six eligible, minimum above the eligible count, a room too small, adjacent and overlapping reservations, a student already accepted elsewhere), the tie-break order, repeated searches, the top-five limit, non-overlapping rejection counts and the first failing rule. `SchedulingServiceTest` covers stale confirmation.
 
 #### Consequences and review
 
-We will test Command and Strategy as we implement them in P2/P3. In P3, we will review this decision against the closure and rescheduling changes and update the ADR with what changed.
+Both patterns sit inside the application layer, so the CLI and storage changed very little. In P3 we will review this decision against the closure and rescheduling changes and record what changed.
