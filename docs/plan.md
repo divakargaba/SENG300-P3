@@ -1,6 +1,6 @@
 # CampusPlan plan
 
-For P1, we built student records, room filtering, availability, draft events and JSON storage. P2 adds scheduling and undo/redo. P3 adds closures and rescheduling.
+For P1, we built student records, room filtering, availability, draft events and JSON storage. P2 adds scheduling and undo/redo. P3 adds closures, migration of P2 files and rescheduling.
 
 ## P1 ownership and evidence
 
@@ -48,8 +48,8 @@ The [requirements](requirements.md) give the rules and acceptance criteria. [Tra
 | P1, weeks 1-3 | Client questions, use cases, architecture, contracts, student/room/availability/draft features and JSON storage | FR-01 to FR-03 work through the CLI; invalid input leaves records unchanged; saved records survive restart. Our 88 tests pass. |
 | P2, weeks 4-5 | Extend the event model, add suggestions, confirmation, cancellation, responses, event lists, roster export and undo/redo | FR-04 to FR-08 meet the ranking, conflict, export and history rules. Implemented. |
 | P2, week 6 | Integration tests, performance test, P2 sample file, release and demo | Run all regressions and the 10-run benchmark. Retain a P2 save for migration tests. Brief deadline: 16 November 2026. |
-| P3, week 7 | Change-impact analysis, revised acceptance criteria, migration plan and an updated ADR | Explain the changes needed for closures and rescheduling before implementing them. |
-| P3, week 8 | Closures, affected events, replacement previews and confirmation | FR-09 and FR-10 preserve reservations, responses and history correctly, including failed changes and undo. |
+| P3, week 7 | Change-impact analysis, revised acceptance criteria, migration plan and an updated ADR | Explain the changes needed for closures and rescheduling before implementing them. Done: [change_impact.md](change_impact.md), AC-16 to AC-30, ADR 002 revision and ADR 004. |
+| P3, week 8 | Closures, affected events, replacement previews and confirmation | FR-09 and FR-10 preserve reservations, responses and history correctly, including failed changes and undo. Implemented. |
 | P3, week 9 | Full regression tests, updated diagrams, user guide and final handover | FR-11, migration tests and final demonstrations are complete. Brief deadline: 9 December 2026. |
 
 ## P2 status
@@ -84,6 +84,48 @@ The [requirements](requirements.md) give the rules and acceptance criteria. [Tra
 | Submission files do not match the brief | Marks are lost for file names or formats, as happened with `release.txt` and `traceability.csv` in P1. | Check every file against the brief's submission list before tagging. Confirm with the TA whether the Markdown documents must be PDFs. Raman Raut. |
 
 **P2 retrospective.** See the [P2 retrospective](#p2-retrospective) at the end of this plan.
+
+## P3 status
+
+**Delivered.** FR-09 and FR-10 are implemented through the CLI under Scheduling: Room closures (7), Reschedule an event (8) and Rescheduling history (9). Flagged events show NEEDS_REPLAN on the main menu, in event lists and in event details. P2 save files load without edits and are backed up before the first save in the new format. Details are in the [changelog](changelog.md) and the [change-impact analysis](change_impact.md).
+
+### P3 ownership
+
+Each P3 issue extends the part its owner built in P1 and P2. The files, checks and merge order for each are in [P3-CHECKLIST.md](../P3-CHECKLIST.md). Replace each P3-n with its GitHub issue and PR link as they are opened.
+
+| Member | P3 issue | Builds on | Responsible for | Reviewer |
+| --- | --- | --- | --- | --- |
+| Selina Vuong | P3-1 | Rooms (P1), suggestions (P2) | `RoomClosure` and its interval tests; the expanded `RoomTest` carried over from the P1 feedback | Saarim |
+| Sardar Waheed | P3-2 | Drafts and state (P1), scheduled events (P2) | Closures and rescheduling history in `AppState`, `DraftEvent.movedTo`, `RescheduleRecord`, the versioned save format and migration in `JsonStorage` | Abdullah |
+| Raman Raut | P3-3 | Sample data and fixtures (P1, P2) | Migration tests against the unchanged P2 sample, and the P3 sample file | Divakar |
+| Saarim Ali | P3-4 | Availability (P1), eligibility (P2) | `RoomOpenRule`, replacement suggestions in the engine, and their tests | Selina |
+| Divakar Gaba | P3-5 | Students (P1), roster export (P2) | `ReplacementPlanner` and `ReplacementPreview`: who can attend, who loses eligibility, which responses reset; tests | Sardar |
+| Abdullah Warraich | P3-6 | Service and storage (P1), operations and undo (P2) | Closure and replacement operations in `CampusPlanService`, undo and redo of each, restart tests | Mico |
+| AbduMalek Ben Issa | P3-7 | CLI (P1, P2) | Closure, reschedule and history menus, the flag on every screen, migration messages, CLI tests | Raman |
+| Raman Raut | P3-8 | Final checks (P1, P2) | P3 documents, test results, release record, attribution | Divakar |
+
+Release coordination for P3 is Divakar, as proposed after P1, so the role rotates from Raman (P2). The coordinator tags `p3` after the final clean-clone build.
+
+### Known limitations after P3
+
+| Item | Severity | Note |
+| --- | --- | --- |
+| Undo history is lost on restart. The brief allows this. | Low | The saved rescheduling history still shows each earlier plan. |
+| New availability and drafts must be dated today or later. The sample files are dated October 2026, so demos that need new availability use future dates. | Medium | Closures and replacement plans are not restricted this way, so the samples can still show a closure and a replan. |
+| A closure has no reason text and cannot be edited, only removed and added again. | Low | The brief asks for room, date and times only. |
+| The roster CSV is written by the CLI through `CsvFiles`. | Low | Unchanged from P2. |
+| One backup file is made per migrated data file and is never deleted by the app. | Low | The README tells the user where it is. |
+| Requirements, design, plan and pattern catalogue are Markdown; the brief names PDFs. | Medium | Confirm with the TA or export to PDF before submitting. |
+
+### Five main risks for the P3 release
+
+| Risk | Impact | Mitigation and owner |
+| --- | --- | --- |
+| A P3 file is pasted into the wrong step or changed while copying | The branch does not compile, or a later step fails. | Copy whole files from the reference repository in the checklist order and run the listed tests before pushing. Each PR's reviewer. |
+| P3-2 changes the state and the save format together | If only half is merged, P1 and P2 files stop loading. | `AppState`, `DraftEvent`, `RescheduleRecord`, `JsonStorage` and `Storage` go in one PR; the reviewer runs the full build. Sardar and Abdullah. |
+| The migration damages a real save | An organizer loses a P2 plan. | `MigrationTest` uses the unchanged `p2-sample.json`; a backup is made before the first save; failures leave the original. Raman. |
+| The tagged build differs from the documents | Totals or behaviour in the report do not match. | After P3-7 merges, build a fresh clone, check for 299 tests, then record the results in P3-8 before tagging. Divakar (coordinator) and Raman. |
+| Individual understanding of copied work | A member cannot explain their part in the individual demonstration. | Each owner reads and runs their files and tests before opening the PR, and the reviewer asks one question about the code in the review. Everyone. |
 
 ## Proposed next owners
 
@@ -170,3 +212,7 @@ The P1 feedback took a long time to arrive. Without it, we were unsure whether o
 ### What we will change for P3
 
 We will check grades and feedback regularly so we can act on them as soon as they are posted, since this was the biggest problem we had in P2. We will also start P3 earlier to give ourselves more time.
+
+## P3 retrospective
+
+To be written by the team after the P3 demo: what worked, what we fixed and what we would do differently.

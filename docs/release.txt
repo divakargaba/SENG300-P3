@@ -74,3 +74,51 @@ Response to P1 feedback:
   AvailabilityTest and RoomTest now have separate tests for bad ranges, the
   30-minute mark, opening-hours and capacity boundaries, and overlapping,
   adjacent and separate intervals and room bookings.
+
+P3 release
+----------
+Fill this in after tagging p3. The test report and generated reports must come
+from the tagged build.
+
+Repository URL:  https://github.com/micobenissa/SENG-300-PROJECT
+Tag:             p3 (to add)
+Commit hash:     (to add)
+Java version:    (to add from the tagged run; JDK 21)
+Test date:       (to add)
+
+Branch:          main
+Maven:           Wrapper 3.3.4, Maven 3.9.11
+Test machine:    (to add)
+Build command:   .\mvnw.cmd clean verify
+Result:          (to add: tests passed, failures, errors, skipped; expected 299 tests)
+NFR-03 timings:  (to add: the ten run times printed by SuggestionPerformanceTest)
+
+Development run (not the release): 2026-12-04, ./mvnw clean verify on the P3
+  reference build, OpenJDK 21.0.13, Maven 3.9.11, Linux. 299 tests passed,
+  0 failures, 0 errors, 0 skipped; NFR-03 slowest run 58 ms.
+
+Delivered in P3:
+  CR-01: room closures (add, list, remove; duplicates rejected; overlapping
+  closures act as their union), a derived NEEDS_REPLAN flag on scheduled
+  events in a closed room, closed rooms blocked for new bookings and new
+  acceptances, a versioned save format (version 3), loading of unedited P1
+  and P2 files, and a backup of the original before the first migrated save.
+
+  CR-02: replacement plans for a scheduled event, a preview of the old and
+  new plan with eligibility and response resets, confirmation with
+  revalidation, responses reset on a changed time and kept on a room-only
+  change, a read-only rescheduling history, and undo/redo of the whole move.
+
+  FR-11: the integrated CLI (Scheduling options 7, 8 and 9), the user guide
+  in README.md, clear error messages and documented limitations.
+
+  Sample files: sample-data/p2-sample.json is unchanged and is used for the
+  migration tests. sample-data/p3-sample.json is a version 3 save with four
+  closures, one moved event and its history.
+
+Submission checklist for p3.zip (section 12 of the brief):
+  Source tree, pom.xml and the Maven Wrapper, README.md, attribution.md,
+  sample-data/, and docs/ with requirements, design, plan, pattern catalogue,
+  changelog, change-impact analysis, traceability.csv, test-report/ and this
+  file. Leave out target/, .git/, data/, exports/, IDE files and private
+  individual submissions. The P3 demo video is separate.
