@@ -1,6 +1,7 @@
 package campusplan.cli;
 
 import campusplan.application.CampusPlanService;
+import campusplan.application.ReplacementPreview;
 import campusplan.application.scheduling.Suggestion;
 import campusplan.application.scheduling.SuggestionResult;
 import campusplan.domain.AttendanceResponse;
@@ -8,6 +9,9 @@ import campusplan.domain.Availability;
 import campusplan.domain.DraftEvent;
 import campusplan.domain.EventStatus;
 import campusplan.domain.Feature;
+import campusplan.domain.RescheduleRecord;
+import campusplan.domain.Room;
+import campusplan.domain.RoomClosure;
 import campusplan.domain.Student;
 import campusplan.persistence.CsvFiles;
 import campusplan.persistence.Storage;
@@ -97,12 +101,18 @@ public final class ConsoleApp {
     }
 
     private void printMainMenu() {
-        heading("CampusPlan | P2");
+        heading("CampusPlan | P3");
         var state = service.state();
         // count all events here, including cancelled ones
         boxRow(String.format("%d students  /  %d rooms  /  %d events", state.students().size(),
                 state.rooms().size(), state.events().size()));
         boxRow("Status: " + (dirty ? "Unsaved changes" : "No pending changes"));
+        int flagged = service.eventsNeedingReplan().size();
+        if (flagged > 0) {
+            // keep this on the first screen so a closure is not missed
+            boxRow("NEEDS_REPLAN: " + flagged + (flagged == 1 ? " event overlaps" : " events overlap")
+                    + " a room closure. See [7].");
+        }
         if (state.isEmpty()) {
             boxRow("No saved records. Select [5] to load sample data.");
         }
@@ -112,7 +122,7 @@ public final class ConsoleApp {
         option("3", "Availability", "View and update times");
         option("4", "Draft events", "Create and edit plans");
         menuSection("SCHEDULING");
-        option("7", "Scheduling", "Suggestions, responses, export");
+        option("7", "Scheduling", "Suggestions, closures, replans");
         option("8", "Undo", service.canUndo() ? "Reverse the last change" : "Nothing to undo");
         option("9", "Redo", service.canRedo() ? "Reapply the undone change" : "Nothing to redo");
         menuSection("DATA");
@@ -380,7 +390,8 @@ public final class ConsoleApp {
         }
         for (int i = 0; i < events.size(); i++) {
             var event = events.get(i);
-            out.printf("    %d. %s | %s%n", i + 1, event.title(), event.status());
+            out.printf("    %d. %s | %s%s%n", i + 1, event.title(), event.status(),
+                    service.needsReplan(event.id()) ? " | NEEDS_REPLAN" : "");
             if (event.isScheduled()) {
                 out.printf("       %s %s-%s | %s%n", event.scheduledDate(), event.startTime(), event.endTime(),
                         roomName(event.roomId()));
@@ -410,6 +421,15 @@ public final class ConsoleApp {
         if (event.isScheduled()) {
             out.printf("  Scheduled: %s %s-%s in %s%n", event.scheduledDate(), event.startTime(), event.endTime(),
                     roomName(event.roomId()));
+            // the flag comes from the current closures, so it is never saved with the event
+            for (RoomClosure closure : service.closuresAffecting(event.id())) {
+                out.printf("  Flag: NEEDS_REPLAN (%s is closed %s-%s)%n", roomName(closure.roomId()),
+                        closure.start(), closure.end());
+            }
+        }
+        int moves = service.reschedulingHistory(event.id()).size();
+        if (moves > 0) {
+            out.println("  Rescheduled: " + moves + (moves == 1 ? " time" : " times") + " (see rescheduling history)");
         }
         out.println();
         // show the planning window and constraints before the invitee responses
@@ -443,11 +463,17 @@ public final class ConsoleApp {
         option("4", "List events", "Filter by status and date");
         option("5", "Export a roster", "CSV file");
         option("6", "View event details");
+        option("7", "Room closures", "Add, remove, affected events");
+        option("8", "Reschedule an event", "Preview a replacement plan");
+        option("9", "Rescheduling history", "Earlier plans of an event");
         border();
         option("0", "Back");
         border();
         out.println();
         switch (read("Choice")) {
+            case "7" -> closures();
+            case "8" -> reschedule();
+            case "9" -> printHistory(selectEvent());
             case "1" -> suggest();
             case "2" -> respond();
             case "3" -> cancel();
@@ -468,6 +494,23 @@ public final class ConsoleApp {
             return;
         }
         List<Suggestion> suggestions = result.suggestions(); // keep the order the planner gave us
+        printSuggestions(suggestions);
+        String choice = read("Suggestion number to book (blank to skip)");
+        if (choice.isEmpty()) { // blank means they were just looking
+            return;
+        }
+        Suggestion chosen = at(suggestions, parseInteger(choice, "Suggestion number"), "suggestion");
+        var candidate = chosen.candidate();
+        // send the room and date back for a final check
+        DraftEvent scheduled = service.confirmSuggestion(event.id(), candidate.room().id(), candidate.date(),
+                candidate.start());
+        changed("Scheduled " + scheduled.title() + " in " + candidate.room().name() + " on "
+                + scheduled.scheduledDate() + " " + scheduled.startTime() + "-" + scheduled.endTime()
+                + ". Responses stay PENDING until recorded.");
+    }
+
+    // drafts and replacement plans list their options the same way
+    private void printSuggestions(List<Suggestion> suggestions) {
         for (int i = 0; i < suggestions.size(); i++) {
             Suggestion suggestion = suggestions.get(i);
             var candidate = suggestion.candidate();
@@ -481,18 +524,187 @@ public final class ConsoleApp {
             }
             out.println();
         }
-        String choice = read("Suggestion number to book (blank to skip)");
-        if (choice.isEmpty()) { // blank means they were just looking
+    }
+
+    private void closures() throws IOException {
+        heading("Room closures");
+        option("1", "List closures");
+        option("2", "Add a closure");
+        option("3", "Remove a closure");
+        option("4", "Events needing replan", "Scheduled events in a closed room");
+        border();
+        option("0", "Back");
+        border();
+        out.println();
+        switch (read("Choice")) {
+            case "1" -> printClosures();
+            case "2" -> addClosure();
+            case "3" -> removeClosure();
+            case "4" -> printAffectedEvents();
+            case "0" -> { }
+            default -> out.println("Choose a listed option.");
+        }
+    }
+
+    private void printClosures() {
+        section("ROOM CLOSURES");
+        List<RoomClosure> closures = service.closures();
+        if (closures.isEmpty()) {
+            out.println("No closures recorded.");
+        }
+        for (int i = 0; i < closures.size(); i++) {
+            RoomClosure closure = closures.get(i);
+            out.printf("    %d. %s | %s %s-%s%n", i + 1, roomName(closure.roomId()), closure.date(),
+                    closure.start(), closure.end());
+            out.println("       ID: " + closure.id());
+            out.println();
+        }
+    }
+
+    private void addClosure() throws IOException {
+        List<Room> rooms = service.state().rooms();
+        section("ROOMS");
+        if (rooms.isEmpty()) {
+            out.println("No rooms. Load the sample data first.");
+        }
+        for (int i = 0; i < rooms.size(); i++) {
+            out.printf("    %d. %s | %d seats%n", i + 1, rooms.get(i).name(), rooms.get(i).capacity());
+        }
+        out.println();
+        Room room = at(rooms, integer("Room number"), "room");
+        LocalDate day = date("Date (YYYY-MM-DD)");
+        LocalTime start = time("Closed from (HH:MM)");
+        LocalTime end = time("Closed until (HH:MM)");
+        // the service rejects a duplicate; a closure that only overlaps another one is allowed
+        RoomClosure closure = service.addClosure(room.id(), day, start, end);
+        changed("Closed " + room.name() + " on " + day + " " + start + "-" + end + ".");
+        // only name the events this closure touches, not ones flagged by an older closure
+        List<DraftEvent> affected = service.eventsNeedingReplan().stream()
+                .filter(event -> service.closuresAffecting(event.id()).contains(closure)).toList();
+        if (affected.isEmpty()) {
+            out.println("  No scheduled event is affected.");
+        } else {
+            // the events keep their room and replies until someone moves or cancels them
+            out.println("  Flagged NEEDS_REPLAN: " + names(affected.stream().map(DraftEvent::title).toList())
+                    + ". Reservations and responses were kept.");
+        }
+    }
+
+    private void removeClosure() throws IOException {
+        printClosures();
+        RoomClosure closure = at(service.closures(), integer("Closure number"), "closure");
+        service.removeClosure(closure.id());
+        changed("Removed the closure of " + roomName(closure.roomId()) + " on " + closure.date() + " "
+                + closure.start() + "-" + closure.end() + ".");
+    }
+
+    private void printAffectedEvents() {
+        List<DraftEvent> affected = service.eventsNeedingReplan();
+        section("EVENTS NEEDING REPLAN");
+        if (affected.isEmpty()) {
+            out.println("No scheduled event overlaps a closure.");
+        }
+        for (int i = 0; i < affected.size(); i++) {
+            DraftEvent event = affected.get(i);
+            out.printf("    %d. %s | SCHEDULED | NEEDS_REPLAN%n", i + 1, event.title());
+            out.printf("       %s %s-%s | %s%n", event.scheduledDate(), event.startTime(), event.endTime(),
+                    roomName(event.roomId()));
+            for (RoomClosure closure : service.closuresAffecting(event.id())) {
+                out.printf("       Closed %s-%s%n", closure.start(), closure.end());
+            }
+            out.println();
+        }
+    }
+
+    private void reschedule() throws IOException {
+        DraftEvent event = selectEvent();
+        SuggestionResult result = service.replacementSuggestions(event.id());
+        section("REPLACEMENT PLANS / " + event.title());
+        out.printf("  Current plan: %s | %s %s-%s%s%n%n", roomName(event.roomId()), event.scheduledDate(),
+                event.startTime(), event.endTime(), service.needsReplan(event.id()) ? " | NEEDS_REPLAN" : "");
+        if (result.isEmpty()) {
+            out.println("  " + result.noResultReport());
+            out.println("  The event keeps its room and time" + (service.needsReplan(event.id())
+                    ? " and stays flagged NEEDS_REPLAN." : "."));
+            String answer = read("Cancel \"" + event.title() + "\" instead? (yes/no)").toLowerCase(Locale.ROOT);
+            if (answer.equals("yes") || answer.equals("y")) {
+                service.cancelEvent(event.id(), true);
+                changed("Cancelled " + event.title() + ". Its room is free and its responses are kept.");
+            } else {
+                out.println("\n  Nothing was changed.");
+            }
             return;
         }
-        Suggestion chosen = at(suggestions, parseInteger(choice, "Suggestion number"), "suggestion");
-        var candidate = chosen.candidate();
-        // send the room and date back for a final check
-        DraftEvent scheduled = service.confirmSuggestion(event.id(), candidate.room().id(), candidate.date(),
-                candidate.start());
-        changed("Scheduled " + scheduled.title() + " in " + candidate.room().name() + " on "
-                + scheduled.scheduledDate() + " " + scheduled.startTime() + "-" + scheduled.endTime()
-                + ". Responses stay PENDING until recorded.");
+        List<Suggestion> suggestions = result.suggestions();
+        printSuggestions(suggestions);
+        String choice = read("Replacement number to preview (blank to keep the current plan)");
+        if (choice.isEmpty()) {
+            out.println("\n  Nothing was changed.");
+            return;
+        }
+        var candidate = at(suggestions, parseInteger(choice, "Replacement number"), "replacement").candidate();
+        ReplacementPreview preview = service.previewReplacement(event.id(), candidate.room().id(),
+                candidate.date(), candidate.start());
+        printPreview(preview);
+        String answer = read("Confirm this replacement? (yes/no)").toLowerCase(Locale.ROOT);
+        if (!answer.equals("yes") && !answer.equals("y")) {
+            out.println("\n  Preview cancelled. Nothing was changed.");
+            return;
+        }
+        // the service works the preview out again, so a plan that went stale is refused here
+        DraftEvent moved = service.confirmReplacement(preview);
+        changed("Rescheduled " + moved.title() + " to " + preview.newRoom().name() + " on "
+                + moved.scheduledDate() + " " + moved.startTime() + "-" + moved.endTime() + ". "
+                + (preview.timeChanged() ? "Every response was reset to PENDING."
+                : "The time did not change, so responses were kept.")
+                + " The old plan is in the rescheduling history.");
+    }
+
+    private void printPreview(ReplacementPreview preview) {
+        section("PREVIEW / " + preview.title());
+        out.printf("  Current:  %s | %s %s-%s%n", preview.oldRoom().name(), preview.oldDate(), preview.oldStart(),
+                preview.oldEnd());
+        out.printf("  Proposed: %s | %s %s-%s%n%n", preview.newRoom().name(), preview.newDate(), preview.newStart(),
+                preview.newEnd());
+        out.println("  Can attend the proposed plan: "
+                + names(preview.eligible().stream().map(Student::name).toList()));
+        out.println("  Would lose eligibility: "
+                + names(preview.losingEligibility().stream().map(Student::name).toList()));
+        if (!preview.timeChanged()) {
+            out.println("  Responses: kept, because only the room changes.");
+        } else if (preview.responsesToReset().isEmpty()) {
+            out.println("  Responses: all PENDING already, so none change.");
+        } else {
+            out.println("  Responses reset to PENDING: " + names(preview.responsesToReset().stream()
+                    .map(reset -> reset.student().name() + " (" + reset.response() + ")").toList()));
+        }
+        out.println();
+    }
+
+    private void printHistory(DraftEvent event) {
+        List<RescheduleRecord> history = service.reschedulingHistory(event.id());
+        section("RESCHEDULING HISTORY / " + event.title());
+        if (history.isEmpty()) {
+            out.println("  This event has not been rescheduled.");
+        }
+        for (int i = 0; i < history.size(); i++) {
+            RescheduleRecord entry = history.get(i);
+            out.printf("  %d. Was: %s | %s %s-%s%n", i + 1, roomName(entry.oldRoomId()), entry.oldDate(),
+                    entry.oldStart(), entry.oldEnd());
+            out.printf("     Became: %s | %s %s-%s%n", roomName(entry.newRoomId()), entry.newDate(),
+                    entry.newStart(), entry.newEnd());
+            // list replies in invitee order so the same event always prints the same way
+            List<String> replies = new ArrayList<>();
+            for (String id : event.inviteeIds()) {
+                if (entry.oldResponses().containsKey(id)) {
+                    replies.add(service.student(id).name() + " " + entry.oldResponses().get(id));
+                }
+            }
+            out.println("     Responses before the move: " + names(replies));
+            out.println("     " + (entry.timeChanged() ? "Responses were reset to PENDING."
+                    : "Room-only change, responses were kept."));
+            out.println();
+        }
     }
 
     private void respond() throws IOException {
@@ -698,6 +910,9 @@ public final class ConsoleApp {
         // only clear this after saving works, so a failed save keeps the reminder
         dirty = false;
         out.println("\n  Saved.");
+        // only the first save of a P2 file makes a backup
+        service.lastBackup().ifPresent(backup ->
+                out.println("  The original P2 file was kept as " + backup + "."));
     }
 
     private boolean exit() throws IOException {
